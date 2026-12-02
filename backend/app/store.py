@@ -38,9 +38,12 @@ class Store:
             token = self.active.set((db, module, records))
             try:
                 yield
+                # UPSERT：业务台账（如付款请求、待核事项）可能不在示例种子里，
+                # 首次写入时模块行尚不存在，UPDATE 会静默丢数据。
                 db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
+                    "INSERT INTO modules (name, records) VALUES (?, ?) "
+                    "ON CONFLICT(name) DO UPDATE SET records=excluded.records",
+                    (module, json.dumps(records, ensure_ascii=False)),
                 )
             finally:
                 self.active.reset(token)
@@ -67,11 +70,15 @@ class Store:
         return next((row for row in self.rows(module) if row["id"] == entry_id), None)
 
     def overview(self):
+        known = set(self.module_names())
         with closing(self.connect()) as db:
             modules = []
             for key, encoded in db.execute(
                 "SELECT name, records FROM modules ORDER BY name"
             ):
+                # 付款台账 / 待核事项是工作流内部账本，不属于 18 个业务模块看板。
+                if key not in known:
+                    continue
                 rows = json.loads(encoded)
                 modules.append(
                     dict(
